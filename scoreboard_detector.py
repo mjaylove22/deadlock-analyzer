@@ -28,16 +28,23 @@ PLAYERS_TAB_BOX = (1705, 108, 1890, 128)
 MATCH_THRESHOLD = 15
 MIN_CORRELATION = 0.9
 REFERENCE_PATH = paths.resource("assets", "players_tab.png")
+# The same tab from a real 2560x1440 screen, shrunk to the reference size. The game draws its text sharper at higher
+# resolutions, so a shrunk 1440p tab only scored 0.81-0.88 against the 1080p reference. Scaled screens try both.
+# ponytail: verified at 1440p only; a screen size that still misses needs its own capture added the same way.
+HIRES_REFERENCE_PATH = paths.resource("assets", "players_tab_hires.png")
 
-_reference: Optional[Image.Image] = None
-_reference_sums: Optional[tuple] = None  # (pixel bytes, sum, n * variance), computed once
+_references = {}  # path -> (greyscale image, pixel_sums of it), loaded once
 
 
-def reference_tab() -> Image.Image:
-    global _reference
-    if _reference is None:
-        _reference = Image.open(REFERENCE_PATH).convert("L")
-    return _reference
+def _load(path: str) -> tuple:
+    if path not in _references:
+        image = Image.open(path).convert("L")
+        _references[path] = (image, pixel_sums(image.tobytes()))
+    return _references[path]
+
+
+def reference_tab(path: str = REFERENCE_PATH) -> Image.Image:
+    return _load(path)[0]
 
 
 def pixel_sums(pixels: bytes) -> tuple:
@@ -58,29 +65,22 @@ def correlation(pixels: bytes, reference: tuple) -> float:
     return covariance / math.sqrt(variance * var_ref) if variance > 0 and var_ref > 0 else 0.0
 
 
-def _reference_stats() -> tuple:
-    global _reference_sums
-    if _reference_sums is None:
-        _reference_sums = pixel_sums(reference_tab().tobytes())
-    return _reference_sums
-
-
-def tab_difference(tab: Image.Image) -> float:
+def tab_difference(tab: Image.Image, path: str = REFERENCE_PATH) -> float:
     """Mean pixel difference between a grab of the tab area and the reference (0 = identical)."""
-    return ImageStat.Stat(ImageChops.difference(tab.convert("L"), reference_tab())).mean[0]
+    return ImageStat.Stat(ImageChops.difference(tab.convert("L"), reference_tab(path))).mean[0]
 
 
-def tab_correlation(tab: Image.Image) -> float:
+def tab_correlation(tab: Image.Image, path: str = REFERENCE_PATH) -> float:
     """Normalised cross-correlation with the reference: 1.0 = same pattern, ~0 = unrelated or flat.
 
     The reference's sums are computed once: 0.14 ms per check instead of 0.7 ms."""
-    pixels = tab.convert("L").resize(reference_tab().size).tobytes() if tab.size != reference_tab().size \
-        else tab.convert("L").tobytes()
-    return correlation(pixels, _reference_stats())
+    reference, sums = _load(path)
+    grey = tab.convert("L")
+    return correlation((grey.resize(reference.size) if grey.size != reference.size else grey).tobytes(), sums)
 
 
-def is_scoreboard_open(tab: Image.Image) -> bool:
-    return tab_difference(tab) < MATCH_THRESHOLD and tab_correlation(tab) > MIN_CORRELATION
+def is_scoreboard_open(tab: Image.Image, path: str = REFERENCE_PATH) -> bool:
+    return tab_difference(tab, path) < MATCH_THRESHOLD and tab_correlation(tab, path) > MIN_CORRELATION
 
 
 def find_tab(area: Image.Image, scale: float, radius: int = 3) -> Optional[Tuple[int, int]]:
@@ -90,17 +90,19 @@ def find_tab(area: Image.Image, scale: float, radius: int = 3) -> Optional[Tuple
     width = round((PLAYERS_TAB_BOX[2] - PLAYERS_TAB_BOX[0]) * scale)
     height = round((PLAYERS_TAB_BOX[3] - PLAYERS_TAB_BOX[1]) * scale)
     size = reference_tab().size
+    references = (REFERENCE_PATH,) if scale == 1 else (REFERENCE_PATH, HIRES_REFERENCE_PATH)
     best = None
     for dy in range(-radius, radius + 1):
         for dx in range(-radius, radius + 1):
             tab = area.crop((radius + dx, radius + dy, radius + dx + width, radius + dy + height))
             if scale != 1:
                 tab = tab.resize(size, Image.LANCZOS)  # compare at the reference size
-            if tab_difference(tab) >= MATCH_THRESHOLD:
-                continue  # the cheap check first
-            score = tab_correlation(tab)
-            if score > MIN_CORRELATION and (best is None or score > best[0]):
-                best = (score, (dx, dy))
+            for path in references:
+                if tab_difference(tab, path) >= MATCH_THRESHOLD:
+                    continue  # the cheap check first
+                score = tab_correlation(tab, path)
+                if score > MIN_CORRELATION and (best is None or score > best[0]):
+                    best = (score, (dx, dy))
     return best[1] if best else None
 
 
