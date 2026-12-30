@@ -1261,7 +1261,7 @@ class MatchPage(Page):
 
         label(everyone, "EVERYONE'S GAME", size=9, color="dim", bold=True, bg="card").pack(anchor="w")
         label(everyone, "Each player's stats against others on the same hero: 50 is a typical game. "
-                        "Click a player for their details.", size=9, color="faint", bg="card", justify="left",
+                        "Click a row for details, a name for their page.", size=9, color="faint", bg="card", justify="left",
               wraplength=380).pack(anchor="w", pady=(0, 6))
         me = self.review.get("me")
         for team in (self.my_team, 1 - self.my_team):
@@ -1282,8 +1282,15 @@ class MatchPage(Page):
                 score = rating["score"] if rating else None
                 pill(row, f"{score}" if score is not None else "-", score_color(score), size=9).pack(side="right", padx=6, pady=3)
                 hero_label(row, players[i]["hero"], row["bg"], size=22).pack(side="left", padx=(4, 8), pady=2)
-                label(row, players[i]["name"][:20], color="dim", bg=row["bg"]).pack(side="left")
                 bind_click(row, lambda i=i: self.show_performance(i))
+                # The name opens their page instead: made after binding the row, so a click does one or the other.
+                # Unlinked end-screen players (no lobby captured that match) get a name search, like lobby cards
+                name = label(row, players[i]["name"][:20], color="link", bg=row["bg"])
+                name.pack(side="left")
+                p = players[i]
+                bind_click(name, lambda p=p: self.app.open_player(p["account_id"]) if p.get("account_id")
+                           else self.app.search(p["name"]))
+                tooltip(name, "Open their page" if p.get("account_id") else "Search for this name")
         self.show_rating(selected)
 
     def show_rating(self, i: int):
